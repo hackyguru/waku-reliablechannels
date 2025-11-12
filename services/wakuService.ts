@@ -83,13 +83,15 @@ export class WakuService {
 
   /**
    * Create a new WakuService instance
-   * @param channelName - Unique identifier for the conversation channel
-   * @param contentTopic - Content topic for message routing (default: "/waku-demo/1/messages/proto")
+   * @param channelName - Unique identifier for the conversation channel (can be geohash)
+   * @param contentTopic - Content topic for message routing (default: uses channelName)
    */
   constructor(channelName: string = "waku-demo-channel", contentTopic?: string) {
     this.channelName = channelName;
-    this.contentTopic = contentTopic || "/waku-demo/1/messages/proto";
+    // If no content topic provided, use channelName in the format /waku-geo/1/{channelName}/proto
+    this.contentTopic = contentTopic || `/waku-geo/1/${channelName}/proto`;
     this.senderId = this.generateRandomId();
+    console.log(`[Waku] Initialized for channel: ${channelName}, topic: ${this.contentTopic}`);
   }
 
   // ==========================================================================
@@ -180,10 +182,14 @@ export class WakuService {
           return;
         }
         
+        // Create unique ID for the message (timestamp + sender + hash of content)
+        const messageId = `${decoded.timestamp}-${decoded.sender}-${decoded.message.substring(0, 10)}`;
+        
         const message: Message = {
           timestamp: Number(decoded.timestamp),
           sender: decoded.sender as string,
           message: decoded.message as string,
+          id: messageId,
           status: 'acknowledged'
         };
         

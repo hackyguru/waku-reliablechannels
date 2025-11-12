@@ -1,17 +1,21 @@
 import { useState, useEffect, useRef } from 'react';
 import { WakuService, Message, ConnectionStatus } from '../services/wakuService';
+import { GeolocationService, LocationInfo } from '../services/geolocationService';
 
-export default function Chat() {
+function Chat() {
   const [messages, setMessages] = useState<Message[]>([]);
   const [inputMessage, setInputMessage] = useState('');
   const [username, setUsername] = useState('');
   const [isInitialized, setIsInitialized] = useState(false);
   const [isInitializing, setIsInitializing] = useState(false);
   const [connectionStatus, setConnectionStatus] = useState<ConnectionStatus>('disconnected');
-  const [pendingMessages, setPendingMessages] = useState<Map<string, Message>>(new Map());
+  const [locationInfo, setLocationInfo] = useState<LocationInfo | null>(null);
+  const [locationError, setLocationError] = useState<string>('');
+  const [isGettingLocation, setIsGettingLocation] = useState(false);
   
   const wakuServiceRef = useRef<WakuService | null>(null);
   const messagesEndRef = useRef<HTMLDivElement>(null);
+  const cleanupDoneRef = useRef(false);
 
   const scrollToBottom = () => {
     messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -20,6 +24,36 @@ export default function Chat() {
   useEffect(() => {
     scrollToBottom();
   }, [messages]);
+
+  // Cleanup on unmount only (not on every Fast Refresh)
+  useEffect(() => {
+    return () => {
+      if (wakuServiceRef.current && !cleanupDoneRef.current) {
+        console.log('[Chat] Cleaning up Waku service on unmount');
+        cleanupDoneRef.current = true;
+        wakuServiceRef.current.stop().catch(console.error);
+      }
+    };
+  }, []);
+
+  const getLocation = async () => {
+    setIsGettingLocation(true);
+    setLocationError('');
+    
+    try {
+      const location = await GeolocationService.getLocationInfo();
+      setLocationInfo(location);
+      console.log('Location obtained:', location);
+      return location;
+    } catch (error) {
+      const errorMessage = error instanceof Error ? error.message : 'Failed to get location';
+      setLocationError(errorMessage);
+      console.error('Location error:', error);
+      return null;
+    } finally {
+      setIsGettingLocation(false);
+    }
+  };
 
   const initializeWaku = async () => {
     if (!username.trim()) {
@@ -30,12 +64,40 @@ export default function Chat() {
     setIsInitializing(true);
     
     try {
-      const wakuService = new WakuService('waku-demo-channel');
+      // Get user's location first
+      const location = await getLocation();
+      
+      if (!location) {
+        alert('Location access is required for this app. Please enable location services.');
+        setIsInitializing(false);
+        return;
+      }
+
+      // Use geohash as channel name for location-based chat
+      const geohashChannel = location.geohash;
+      console.log(`Connecting to geohash channel: ${geohashChannel}`);
+      
+      const wakuService = new WakuService(geohashChannel);
       wakuServiceRef.current = wakuService;
 
-      // Set up message received callback
+      // Set up message received callback with deduplication
       wakuService.onMessageReceived((message) => {
-        setMessages(prev => [...prev, message]);
+        setMessages(prev => {
+          // Check if message already exists by ID or by content
+          const isDuplicate = prev.some(
+            m => (m.id && message.id && m.id === message.id) ||
+                 (m.timestamp === message.timestamp && 
+                  m.sender === message.sender &&
+                  m.message === message.message)
+          );
+          
+          if (isDuplicate) {
+            console.log("[Chat] Duplicate message detected, skipping:", message);
+            return prev;
+          }
+          
+          return [...prev, message];
+        });
       });
 
       // Set up connection status callback
@@ -49,16 +111,6 @@ export default function Chat() {
         setMessages(msgs => msgs.map(m => 
           m.id === messageId ? { ...m, status } : m
         ));
-        
-        // Update pending messages map
-        setPendingMessages(prev => {
-          const updated = new Map(prev);
-          const message = updated.get(messageId);
-          if (message) {
-            message.status = status;
-          }
-          return updated;
-        });
       });
 
       await wakuService.initialize();
@@ -88,7 +140,6 @@ export default function Chat() {
       };
       
       setMessages(prev => [...prev, newMessage]);
-      setPendingMessages(prev => new Map(prev).set(messageId, newMessage));
       setInputMessage('');
     }
   };
@@ -137,10 +188,34 @@ export default function Chat() {
     return (
       <div className="init-container">
         <div className="init-card">
-          <h1 className="init-title">Waku Reliable Channel Chat</h1>
+          <h1 className="init-title">📍 Local Chat</h1>
+          <h2 className="init-subtitle">Connect with people nearby</h2>
           <p className="init-description">
-            A decentralized chat application using Waku Protocol's reliable channels
+            Chat with others within a 5km radius using Waku Protocol
           </p>
+          
+          {locationInfo && (
+            <div className="location-info">
+              <div className="location-info-title">Your Location Area</div>
+              <div className="location-info-text">
+                {locationInfo.geohash.toUpperCase()} • {locationInfo.approximateArea} radius
+              </div>
+            </div>
+          )}
+
+          {locationError && (
+            <div style={{ 
+              background: '#ffebee', 
+              color: '#c62828', 
+              padding: '12px', 
+              borderRadius: '8px', 
+              marginBottom: '20px',
+              fontSize: '14px',
+              textAlign: 'center'
+            }}>
+              ⚠️ {locationError}
+            </div>
+          )}
           
           <div className="init-form">
             <input
@@ -158,7 +233,9 @@ export default function Chat() {
               disabled={isInitializing || !username.trim()}
               className="init-button"
             >
-              {isInitializing ? 'Connecting...' : 'Join Chat'}
+              {isGettingLocation ? '📍 Getting Location...' : 
+               isInitializing ? '🌐 Connecting...' : 
+               '🚀 Join Local Chat'}
             </button>
           </div>
 
@@ -166,9 +243,22 @@ export default function Chat() {
             <div className="init-loading">
               <div className="loading-spinner"></div>
               <p>Connecting to Waku Network...</p>
-              <p className="loading-subtext">This may take a few moments</p>
+              <p className="loading-subtext">
+                {isGettingLocation ? 'Getting your location...' : 
+                 'Finding nearby chat rooms...'}
+              </p>
             </div>
           )}
+
+          <div style={{ 
+            marginTop: '20px', 
+            fontSize: '12px', 
+            color: 'var(--patagonia-stone)',
+            textAlign: 'center'
+          }}>
+            🔒 Your location is used to find nearby chats only.<br/>
+            Coordinates are converted to a 5km area code.
+          </div>
         </div>
       </div>
     );
@@ -180,8 +270,15 @@ export default function Chat() {
     <div className="chat-container">
       <div className="chat-header">
         <div>
-          <h1 className="chat-title">Waku Chat</h1>
-          <p className="chat-subtitle">Channel: waku-demo-channel</p>
+          <h1 className="chat-title">📍 Local Chat</h1>
+          <p className="chat-subtitle">
+            <span className="location-badge">
+              📌 {locationInfo?.geohash.toUpperCase() || 'Unknown'}
+            </span>
+            <span style={{ opacity: 0.8 }}>
+              {locationInfo?.approximateArea} radius
+            </span>
+          </p>
         </div>
         <div className="status-container">
           <span className={`status-text ${statusDisplay.color}`}>
@@ -194,7 +291,11 @@ export default function Chat() {
       <div className="messages-container">
         {messages.length === 0 ? (
           <div className="empty-state">
-            <p>No messages yet. Start the conversation!</p>
+            <div className="empty-state-icon">🏔️</div>
+            <p>No messages yet in your area</p>
+            <p style={{ fontSize: '12px', marginTop: '8px', opacity: 0.7 }}>
+              Be the first to start a conversation!
+            </p>
           </div>
         ) : (
           messages.map((msg, index) => {
@@ -244,3 +345,8 @@ export default function Chat() {
     </div>
   );
 }
+
+// Ensure Fast Refresh works correctly
+Chat.displayName = 'Chat';
+
+export default Chat;
